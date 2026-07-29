@@ -61,15 +61,62 @@ class CollateFn:
 
 		return X, Y, seq_lengths
 
+def get_device() -> str:
+	return "cuda" if torch.cuda.is_available() else "cpu"
+
+def fit_one_batch(model: AttnEncoderDecoder, 
+				  X: torch.Tensor, 
+				  Y: torch.Tensor, 
+				  pad_id: int,
+				  device: str = get_device(), 
+				  verbose: bool = True):
+
+	lr = 0.001
+	epochs = 100
+	losses = []
+
+	optimizer = torch.optim.AdamW(
+		params=model.parameters(),
+		lr=lr
+	)
+
+	X = X.to(device)
+	Y = Y.to(device)
+
+	# overfit on batch to test
+	for i in range(epochs):
+		optimizer.zero_grad()
+
+		logits = model(X, Y, seq_lens)
+		log_probs = F.log_softmax(logits, dim=-1)
+
+		B, Ty, V = log_probs.shape
+
+		L = F.nll_loss(
+			log_probs.view(B*Ty, V),
+			Y[:, 1:].contiguous().view(-1), # skip <SOS>
+			ignore_index=pad_id
+		)
+
+		losses.append(L.item())
+		if verbose:
+			print(f"{i+1}) Loss: {L.item():.2f}")
+
+		L.backward()
+
+		optimizer.step()
+
 if __name__ == "__main__":
+	device = get_device()
+
 	en_tok = Tokenizer.from_file(
 		"data/vocab_en.json"
 	)
 	es_tok = Tokenizer.from_file(
 		"data/vocab_es.json"
 	)
-	validation_dataset = NMTDataset(
-		split="validation",
+	train_dataset = NMTDataset(
+		split="train",
 		src_tokenizer=en_tok,
 		target_tokenizer=es_tok
 	)
@@ -77,7 +124,7 @@ if __name__ == "__main__":
 	pad_id = es_tok.get_vocab()["<PAD>"]
 
 	loader = DataLoader(
-		dataset=validation_dataset,
+		dataset=train_dataset,
 		batch_size=32,
 		shuffle=True,
 		collate_fn=CollateFn(pad_id=pad_id)
@@ -85,22 +132,17 @@ if __name__ == "__main__":
 
 	X, Y, seq_lens = next(iter(loader))
 
+	X = X.to(device)
+	Y = Y.to(device)
+
 	model = AttnEncoderDecoder(
 		src_word_embeddings_file="data/embedding_en.pth",
 		target_word_embeddings_file="data/embedding_es.pth",
 		annotation_size=500,
 		decoder_hidden_size=500,
-		target_vocab_size=es_tok.get_vocab_size()
+		target_vocab_size=es_tok.get_vocab_size(),
+		freeze_word_embeddings=True,
+		device=device
 	)
 
-	logits = model(X, Y, seq_lens)
-
-	log_probs = F.log_softmax(logits, dim=-1)
-	B, Ty, V = log_probs.shape
-
-	L = F.nll_loss(
-		log_probs.view(B*Ty, V),
-		Y[:, 1:].contiguous().view(-1), # skip <SOS>
-		ignore_index=pad_id
-	)
-	print(L.item())
+	losses = fit_one_batch(model, X, Y, pad_id)

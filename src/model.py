@@ -29,13 +29,13 @@ class MaxOut(nn.Module):
 
 # Alignment model
 class Attention(nn.Module):
-	def __init__(self, n: int):
+	def __init__(self, n: int, device: str):
 		super().__init__()
 		self.n = n
 
-		self.Ua = nn.Linear(2*n, n, bias=False)
-		self.Wa = nn.Linear(n, n, bias=False)
-		self.Va = nn.Linear(n, 1, bias=False)
+		self.Ua = nn.Linear(2*n, n, bias=False, device=device)
+		self.Wa = nn.Linear(n, n, bias=False, device=device)
+		self.Va = nn.Linear(n, 1, bias=False, device=device)
 
 	def forward(self, si: torch.Tensor, annotations: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
 		"""
@@ -84,15 +84,16 @@ class Attention(nn.Module):
 
 
 class Encoder(nn.Module):
-	def __init__(self, word_embeddings: nn.Embedding, n: int):
+	def __init__(self, word_embeddings: nn.Embedding, n: int, device: str):
 		super().__init__()
-		self.embeddings = word_embeddings
+		self.embeddings = word_embeddings.to(device)
 
 		self.n = n #500 annotation size
 		self.emb_size = self.embeddings.weight.shape[1]
-		self.lstm = nn.LSTM(self.emb_size, n, bidirectional=True, batch_first=True)
+		self.lstm = nn.LSTM(self.emb_size, n, bidirectional=True, batch_first=True, device=device)
 
 	def forward(self, X: torch.Tensor, seq_lengths: torch.tensor):
+		device = X.device
 		Xemb = self.embeddings(X)
 		B, T, D = Xemb.shape
 
@@ -103,8 +104,8 @@ class Encoder(nn.Module):
 		)
 
 		# TODO: check paper initialization, leaving as zeros for now
-		h0 = torch.zeros(2, B, self.n)
-		c0 = torch.zeros(2, B, self.n)
+		h0 = torch.zeros(2, B, self.n, device=device)
+		c0 = torch.zeros(2, B, self.n, device=device)
 
 		output, (_, _) = self.lstm(X_emb_packed, (h0, c0))
 		annotations, lengths = pad_packed_sequence(output, batch_first=True, padding_value=0.0)
@@ -114,44 +115,50 @@ class Decoder(nn.Module):
 	def __init__(self, word_embeddings: nn.Embedding,
 			  		   hidden_size: int,
 					   annotations_size: int,
-					   target_vocab_size: int):
+					   target_vocab_size: int,
+					   device: str):
 		super().__init__()
-		self.embeddings = word_embeddings
+		self.embeddings = word_embeddings.to(device)
 
 		self.emb_size = self.embeddings.weight.shape[1]
 		self.hidden_size = hidden_size
 		self.vocab_size = target_vocab_size
+		self.annotations_size = annotations_size
 
 		self.lstm = nn.LSTM(
 			input_size=self.emb_size + (annotations_size * 2), # y-1 and context vector are conctatenated
 			hidden_size=hidden_size,
-			batch_first=True
+			batch_first=True,
+			device=device
 		)
 
-		self.attn = Attention(n=annotations_size)
+		self.attn = Attention(n=annotations_size, device=device)
+
+		# layer to initialize hidden size
+		self.Ws = nn.Linear(annotations_size, self.hidden_size, bias=False, device=device)
 
 		# maxout layer
 		maxout_size = 500 # l in paper
 		self.maxout = MaxOut()
-		self.Uo = nn.Linear(self.hidden_size, 2 * maxout_size, bias=False)
-		self.Vo = nn.Linear(self.emb_size, 2 * maxout_size, bias=False)
-		self.Co = nn.Linear(annotations_size * 2, 2 * maxout_size, bias=False)
+		self.Uo = nn.Linear(self.hidden_size, 2 * maxout_size, bias=False, device=device)
+		self.Vo = nn.Linear(self.emb_size, 2 * maxout_size, bias=False, device=device)
+		self.Co = nn.Linear(annotations_size * 2, 2 * maxout_size, bias=False, device=device)
 
 		#output
-		self.Wo  = nn.Linear(maxout_size, self.vocab_size, bias=False)
+		self.Wo  = nn.Linear(maxout_size, self.vocab_size, bias=False, device=device)
 
 	def forward(self, Y: torch.Tensor, annotations: torch.Tensor, mask: torch.Tensor):
 		#annotations: (B, Tx, 2*ann_size)
 		#Y: (B, Ty, emb_size)
-
+		device = annotations.device
 		Y_emb = self.embeddings(Y)
 		B, Ty, D = Y_emb.shape
 
-		# TODO: check paper initialization, leaving as zeros for now
-		hi = torch.zeros(1, B, self.hidden_size) #(1 layer, batch, hidden_size)
-		memory_i = torch.zeros(1, B, self.hidden_size)
-
-		y_logits = torch.zeros(B, Ty-1, self.vocab_size)
+		# following's paper original initialization of hidden state
+		hi = F.tanh(self.Ws(annotations[:, 0, self.annotations_size:]))
+		hi = hi.unsqueeze(0) #(1 layer, batch, hidden_size)
+		# leave as zero's?
+		memory_i = torch.zeros(1, B, self.hidden_size, device=device)
 
 		for i in range(1, Ty):
 			ci, _ = self.attn(hi, annotations, mask) # (B, context_size)
@@ -164,16 +171,17 @@ class Decoder(nn.Module):
 			memory_i = last_memory.clone()
 
 			#maxout layer
-			# im using si here instead of si-1 like in the paper.
+			# im using si here instead of si-1 
 			ti_tilde = self.Uo(last_hi.squeeze(0)) + self.Co(ci) + self.Vo(Y_emb[:, i-1])
 			ti = self.maxout(ti_tilde)
 
 			#output
 			logits = self.Wo(ti) # y[i] # (B, Ty, V)
 
-			y_logits[:, i-1] = logits
+			yield logits
 
-		return y_logits
+def inference():
+	pass
 
 class AttnEncoderDecoder(nn.Module):
 	def __init__(self, 
@@ -181,7 +189,9 @@ class AttnEncoderDecoder(nn.Module):
 			  target_word_embeddings_file: str,
 			  annotation_size: int,
 			  decoder_hidden_size: int,
-			  target_vocab_size: int
+			  target_vocab_size: int,
+			  device: str,
+			  freeze_word_embeddings: bool = False,
 			  ):
 		super().__init__()
 
@@ -190,23 +200,34 @@ class AttnEncoderDecoder(nn.Module):
 
 		self.encoder = Encoder(
 			word_embeddings=nn.Embedding.from_pretrained(
-				embeddings=src_word_emb_weights["weight"]
+				embeddings=src_word_emb_weights["weight"],
+				freeze=freeze_word_embeddings,
 			),
 			n=annotation_size,
+			device=device
 		)
 
 		self.decoder = Decoder(
 			word_embeddings=nn.Embedding.from_pretrained(
-				embeddings=target_word_emb_weights["weight"]
+				embeddings=target_word_emb_weights["weight"],
+				freeze=freeze_word_embeddings
 			),
 			hidden_size=decoder_hidden_size,
 			annotations_size=annotation_size,
-			target_vocab_size=target_vocab_size
+			target_vocab_size=target_vocab_size,
+			device=device
 		)
 
 	def forward(self, X: torch.Tensor, Y: torch.Tensor, X_lengths: torch.Tensor):
 		B, _ = X.shape
-		padded_mask = build_mask(B, X_lengths)
+		device = X.device
+		padded_mask = build_mask(B, X_lengths).to(device)
 		annotations, _ = self.encoder(X, X_lengths)
-		logits = self.decoder(Y, annotations, padded_mask)
-		return logits
+
+		Ty = Y.shape[1]
+		y_logits = torch.zeros(B, Ty-1, self.decoder.vocab_size, device=device)
+
+		for index, logits in enumerate(self.decoder(Y, annotations, padded_mask)):
+			y_logits[:, index-1] = logits
+
+		return y_logits
