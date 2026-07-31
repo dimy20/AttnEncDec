@@ -37,7 +37,11 @@ class Attention(nn.Module):
 		self.Wa = nn.Linear(n, n, bias=False, device=device)
 		self.Va = nn.Linear(n, 1, bias=False, device=device)
 
-	def forward(self, si: torch.Tensor, annotations: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+	#def precoup
+	def forward(self, si: torch.Tensor,
+					  annotations: torch.Tensor,
+			 		  ua_annotations: torch.Tensor, # pre computed Ua@annotations
+					  mask: torch.Tensor) -> torch.Tensor:
 		"""
 			Args:
 				si (torch.Tensor): decoders current hidden state, shape: (B, N)
@@ -62,7 +66,7 @@ class Attention(nn.Module):
 		si = si.view(B, 1, HIDDEN_SIZE)
 
 		# eq(6)
-		z = F.tanh(self.Wa(si) + self.Ua(annotations)) # [B, T, N]
+		z = F.tanh(self.Wa(si) + ua_annotations) # [B, T, N]
 		ei_j = self.Va(z) # dot product -> [B, T, 1], verdict layer 
 
 		# if we dont squeze the last dimension, well be doing softmax over single values
@@ -134,9 +138,6 @@ class Decoder(nn.Module):
 
 		self.attn = Attention(n=annotations_size, device=device)
 
-		# layer to initialize hidden size
-		self.Ws = nn.Linear(annotations_size, self.hidden_size, bias=False, device=device)
-
 		# maxout layer
 		maxout_size = 500 # l in paper
 		self.maxout = MaxOut()
@@ -147,41 +148,31 @@ class Decoder(nn.Module):
 		#output
 		self.Wo  = nn.Linear(maxout_size, self.vocab_size, bias=False, device=device)
 
-	def forward(self, Y: torch.Tensor, annotations: torch.Tensor, mask: torch.Tensor):
-		#annotations: (B, Tx, 2*ann_size)
-		#Y: (B, Ty, emb_size)
-		device = annotations.device
-		Y_emb = self.embeddings(Y)
-		B, Ty, D = Y_emb.shape
+	def forward(self, prev_Y: torch.Tensor,
+	   		    annotations: torch.Tensor,
+				ua_annotations: torch.Tensor,
+				mask: torch.Tensor,
+				hi: torch.Tensor,
+				memory_i: torch.Tensor
+				):
 
-		# following's paper original initialization of hidden state
-		hi = F.tanh(self.Ws(annotations[:, 0, self.annotations_size:]))
-		hi = hi.unsqueeze(0) #(1 layer, batch, hidden_size)
-		# leave as zero's?
-		memory_i = torch.zeros(1, B, self.hidden_size, device=device)
+		prev_Y_emb = self.embeddings(prev_Y)
 
-		for i in range(1, Ty):
-			ci, _ = self.attn(hi, annotations, mask) # (B, context_size)
-			#Y_emb -> (B, Ty, Dy)
-			combined = torch.cat([Y_emb[:,  i-1],  ci], dim=-1) # B, 1300
+		ci, _ = self.attn(hi, annotations, ua_annotations, mask) # (B, context_size)
+		#Y_emb -> (B, Ty, Dy)
+		combined = torch.cat([prev_Y_emb,  ci], dim=-1) # B, 1300
 
-			_, (last_hi, last_memory) = self.lstm(combined.unsqueeze(1), (hi, memory_i)) # lstm expects input to be: [B, L, input_size], here L = 1
-		
-			hi = last_hi.clone()
-			memory_i = last_memory.clone()
+		_, (last_hi, last_memory) = self.lstm(combined.unsqueeze(1), (hi, memory_i)) # lstm expects input to be: [B, L, input_size], here L = 1
+	
+		#maxout layer
+		# im using si here instead of si-1 
+		ti_tilde = self.Uo(last_hi.squeeze(0)) + self.Co(ci) + self.Vo(prev_Y_emb)
+		ti = self.maxout(ti_tilde)
 
-			#maxout layer
-			# im using si here instead of si-1 
-			ti_tilde = self.Uo(last_hi.squeeze(0)) + self.Co(ci) + self.Vo(Y_emb[:, i-1])
-			ti = self.maxout(ti_tilde)
+		#output
+		logits = self.Wo(ti) # y[i] # (B, Ty, V)
 
-			#output
-			logits = self.Wo(ti) # y[i] # (B, Ty, V)
-
-			yield logits
-
-def inference():
-	pass
+		return logits, last_hi, last_memory
 
 class AttnEncoderDecoder(nn.Module):
 	def __init__(self, 
@@ -207,6 +198,10 @@ class AttnEncoderDecoder(nn.Module):
 			device=device
 		)
 
+		self.annotations_size = annotation_size
+		self.decoder_hidden_size = decoder_hidden_size
+		self.target_vocab_size = target_vocab_size
+
 		self.decoder = Decoder(
 			word_embeddings=nn.Embedding.from_pretrained(
 				embeddings=target_word_emb_weights["weight"],
@@ -217,6 +212,9 @@ class AttnEncoderDecoder(nn.Module):
 			target_vocab_size=target_vocab_size,
 			device=device
 		)
+		
+		# layer to initialize decoder's hidden size
+		self.Ws = nn.Linear(self.annotations_size, self.decoder_hidden_size, bias=False, device=device)
 
 	def forward(self, X: torch.Tensor, Y: torch.Tensor, X_lengths: torch.Tensor):
 		B, _ = X.shape
@@ -225,9 +223,67 @@ class AttnEncoderDecoder(nn.Module):
 		annotations, _ = self.encoder(X, X_lengths)
 
 		Ty = Y.shape[1]
-		y_logits = torch.zeros(B, Ty-1, self.decoder.vocab_size, device=device)
+		y_logits = torch.zeros(B, Ty-1, self.target_vocab_size, device=device)
 
-		for index, logits in enumerate(self.decoder(Y, annotations, padded_mask)):
-			y_logits[:, index-1] = logits
+		# following's paper original initialization of hidden state
+		hi = F.tanh(self.Ws(annotations[:, 0, self.annotations_size:]))
+		hi = hi.unsqueeze(0) #(1 layer, batch, hidden_size)
+
+		# leave as zero's?
+		memory_i = torch.zeros(1, B, self.decoder.hidden_size, device=device)
+
+		# as paper states: This doesnt need to be computed at every timestemp, since it doesnt deppend on i.
+		ua_annotations = self.decoder.attn.Ua(annotations)
+
+		for i in range(1, Ty):
+			logits, next_hidden, next_memory_i = self.decoder(Y[:, i-1], annotations, ua_annotations, padded_mask, hi, memory_i)
+
+			hi = next_hidden.clone()
+			memory_i = next_memory_i.clone()
+
+			y_logits[:, i-1] = logits
 
 		return y_logits
+
+	def generate(self, X: torch.Tensor, 
+			  		   X_lengths: torch.Tensor, 
+					   start_tok_idx: int,
+					   end_tok_idx: int
+					   ):
+
+		B, _ = X.shape
+		device = X.device
+		padded_mask = build_mask(B, X_lengths).to(device)
+		annotations, _ = self.encoder(X, X_lengths)
+
+		# following's paper original initialization of hidden state
+		hi = F.tanh(self.Ws(annotations[:, 0, self.annotations_size:]))
+		hi = hi.unsqueeze(0) #(1 layer, batch, hidden_size)
+		# leave as zero's?
+		memory_i = torch.zeros(1, B, self.decoder.hidden_size, device=device)
+
+		y_tokens = torch.full((B, 1), start_tok_idx, device=device)
+		active = torch.ones(B, dtype=torch.bool, device=device)
+		MAX_TOKENS = 256
+
+		# same as above
+		ua_annotations = self.decoder.attn.Ua(annotations)
+
+		for i in range(1, MAX_TOKENS):
+			next_logits, next_hidden, next_memory_i = self.decoder(y_tokens[:, i - 1], annotations, ua_annotations, padded_mask, hi, memory_i)
+
+			hi = next_hidden.clone()
+			memory_i = next_memory_i.clone()
+
+			#max decoding for now
+			next_token = torch.argmax(next_logits, dim=-1, keepdim=True)
+
+			y_tokens = torch.cat([y_tokens, next_token], dim=-1)
+
+			# if decoder outputs <EOS>, deactivate the sequence
+			active = active & (next_token.view(B) != end_tok_idx)
+
+			if not active.any():
+				break
+
+		return y_tokens
