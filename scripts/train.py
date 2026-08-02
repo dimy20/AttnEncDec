@@ -15,7 +15,7 @@ from config import (
 	VOCAB_ES_FILE,
 )
 
-EPOCHS = 1
+EPOCHS = int(os.environ.get("EPOCHS"))
 VAL_BATCH_SIZE = 64
 NUM_VALIDATIONS = 5
 CHECKPOINT_DIR = f"checkpoints/{os.environ.get('CHECKPOINT_DIR', 'base')}"
