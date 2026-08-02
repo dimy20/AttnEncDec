@@ -2,6 +2,19 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
+from typing import Literal, List
+
+MAX_TOKENS = 256
+
+def truncate_until_eos(y_pred: torch.Tensor, eos: int) -> List[List[int]]:
+	B, MAX_LEN = y_pred.shape
+	ans = []
+	for i in range(B):
+		for j in range(MAX_LEN):
+			if y_pred[i, j] == eos:
+				ans.append(y_pred[i, :j+1].tolist())
+				break
+	return ans
 
 def build_mask(batch_size: int, lengths: torch.Tensor) -> torch.Tensor:
 	Tx = lengths[0] # assuming lengts are in descended sorted order
@@ -29,13 +42,11 @@ class MaxOut(nn.Module):
 
 # Alignment model
 class Attention(nn.Module):
-	def __init__(self, n: int, device: str):
+	def __init__(self, annotation_size: int, aligment_width: int, device: str):
 		super().__init__()
-		self.n = n
-
-		self.Ua = nn.Linear(2*n, n, bias=False, device=device)
-		self.Wa = nn.Linear(n, n, bias=False, device=device)
-		self.Va = nn.Linear(n, 1, bias=False, device=device)
+		self.Ua = nn.Linear(2*annotation_size, aligment_width, bias=False, device=device)
+		self.Wa = nn.Linear(annotation_size, aligment_width, bias=False, device=device)
+		self.Va = nn.Linear(aligment_width, 1, bias=False, device=device)
 
 	#def precoup
 	def forward(self, si: torch.Tensor,
@@ -88,13 +99,13 @@ class Attention(nn.Module):
 
 
 class Encoder(nn.Module):
-	def __init__(self, word_embeddings: nn.Embedding, n: int, device: str):
+	def __init__(self, word_embeddings: nn.Embedding, annotation_size: int, device: str):
 		super().__init__()
 		self.embeddings = word_embeddings.to(device)
 
-		self.n = n #500 annotation size
+		self.n = annotation_size
 		self.emb_size = self.embeddings.weight.shape[1]
-		self.lstm = nn.LSTM(self.emb_size, n, bidirectional=True, batch_first=True, device=device)
+		self.lstm = nn.LSTM(self.emb_size, annotation_size, bidirectional=True, batch_first=True, device=device)
 
 	def forward(self, X: torch.Tensor, seq_lengths: torch.tensor):
 		device = X.device
@@ -119,6 +130,8 @@ class Decoder(nn.Module):
 	def __init__(self, word_embeddings: nn.Embedding,
 			  		   hidden_size: int,
 					   annotations_size: int,
+					   maxout_size: int,
+					   attention_alignment_width: int,
 					   target_vocab_size: int,
 					   device: str):
 		super().__init__()
@@ -136,10 +149,12 @@ class Decoder(nn.Module):
 			device=device
 		)
 
-		self.attn = Attention(n=annotations_size, device=device)
+		self.attn = Attention(annotation_size=annotations_size,
+						      aligment_width=attention_alignment_width,
+							  device=device)
 
 		# maxout layer
-		maxout_size = 500 # l in paper
+		self.maxout_size = maxout_size
 		self.maxout = MaxOut()
 		self.Uo = nn.Linear(self.hidden_size, 2 * maxout_size, bias=False, device=device)
 		self.Vo = nn.Linear(self.emb_size, 2 * maxout_size, bias=False, device=device)
@@ -180,6 +195,8 @@ class AttnEncoderDecoder(nn.Module):
 			  target_word_embeddings_file: str,
 			  annotation_size: int,
 			  decoder_hidden_size: int,
+			  decoder_maxout_size: int,
+			  attention_alignment_width: int,
 			  target_vocab_size: int,
 			  device: str,
 			  freeze_word_embeddings: bool = False,
@@ -194,7 +211,7 @@ class AttnEncoderDecoder(nn.Module):
 				embeddings=src_word_emb_weights["weight"],
 				freeze=freeze_word_embeddings,
 			),
-			n=annotation_size,
+			annotation_size=annotation_size,
 			device=device
 		)
 
@@ -209,7 +226,9 @@ class AttnEncoderDecoder(nn.Module):
 			),
 			hidden_size=decoder_hidden_size,
 			annotations_size=annotation_size,
+			attention_alignment_width=attention_alignment_width,
 			target_vocab_size=target_vocab_size,
+			maxout_size=decoder_maxout_size,
 			device=device
 		)
 		
@@ -245,7 +264,7 @@ class AttnEncoderDecoder(nn.Module):
 
 		return y_logits
 
-	def generate(self, X: torch.Tensor, 
+	def generate_greedy(self, X: torch.Tensor, 
 			  		   X_lengths: torch.Tensor, 
 					   start_tok_idx: int,
 					   end_tok_idx: int
@@ -264,7 +283,7 @@ class AttnEncoderDecoder(nn.Module):
 
 		y_tokens = torch.full((B, 1), start_tok_idx, device=device)
 		active = torch.ones(B, dtype=torch.bool, device=device)
-		MAX_TOKENS = 256
+		
 
 		# same as above
 		ua_annotations = self.decoder.attn.Ua(annotations)
@@ -287,3 +306,92 @@ class AttnEncoderDecoder(nn.Module):
 				break
 
 		return y_tokens
+
+	def generate_beam_search(self, X: torch.Tensor, 
+			  		   X_lengths: torch.Tensor, 
+					   start_tok_idx: int,
+					   end_tok_idx: int,
+					   beam_width: int =3
+					   ):
+		B, _ = X.shape
+		device = X.device
+
+		padded_mask = build_mask(B, X_lengths).to(device)
+		padded_mask = torch.repeat_interleave(padded_mask, beam_width, dim=0)
+
+		annotations, _ = self.encoder(X, X_lengths)
+		annotations = torch.repeat_interleave(annotations, beam_width, dim=0)
+
+		# one state per beam
+		hi = F.tanh(self.Ws(annotations[:, 0, self.annotations_size:]))
+		# b1h b1h b1h b2h b2h b2h ... bBh bBh Bbh
+		#hi = hi.repeat_interleave(beam_width, dim=0)
+		hi = hi.unsqueeze(0) #(1 layer, batch * beam_width, hidden_size)
+		memory_i = torch.zeros(1, B * beam_width, self.decoder.hidden_size, device=device)
+
+		active = torch.ones(B * beam_width, dtype=torch.bool, device=device)
+		y_tokens = torch.full((B * beam_width, 1), start_tok_idx, device=device)
+
+		# same as above, precomputed
+		ua_annotations = self.decoder.attn.Ua(annotations)
+		beam_scores = torch.zeros(B, beam_width, device=device)
+
+		V = self.decoder.vocab_size
+		for i in range(1, MAX_TOKENS):
+			next_logits, next_hidden, next_memory_i = self.decoder(y_tokens[:, i - 1], 
+														  annotations,
+														  ua_annotations,
+														  padded_mask,
+														  hi,
+														  memory_i)
+			# next logits is
+			# b1V1, b1V2, b1V3, b2V1 b2V2 b2V2 ... bBV1 bBV2 BbV3
+
+			log_p = torch.log_softmax(next_logits, dim=-1)
+
+			log_p =  log_p.view(B, beam_width, -1) # [B, beam_width, V]
+
+			candidates = beam_scores.unsqueeze(-1) + log_p # [B, K] -> [B, K, 1] + [B, K, V] = [B, K, V]
+
+			candidates = candidates.view(B, beam_width * V) # [B,K*V]
+
+			if i == 1:
+				# all k beams in the first interation will produce the same logits
+				# so lets just consider the first beam on the first iteration
+				# and ignore the other k-1 beams
+				candidates[:, V:] = float("-inf")
+
+			top_value, top_index = torch.topk(candidates, k=beam_width, dim=-1)
+			beam_scores = top_value
+
+			beam_index = top_index // V
+			token_id = top_index % V
+
+			# re-order hidden states & memory
+			flat = (torch.arange(B, device=device).unsqueeze(1) * beam_width + beam_index).reshape(-1)
+
+			# (1, B*k, hidden) -> (B*k, hidden)[flat]
+			next_hidden = next_hidden.squeeze(0)[flat]
+			next_memory_i = next_memory_i.squeeze(0)[flat]
+
+			# (1, B * K, hiddenm)
+
+			hi = next_hidden.unsqueeze(0).clone()
+			memory_i = next_memory_i.unsqueeze(0).clone()
+
+			# beams can switch parent beam each step, so history and active-status
+			# need to follow the same reordering as the hidden state
+			y_tokens = y_tokens[flat]
+			active = active[flat]
+
+			y_tokens = torch.cat([y_tokens, token_id.view(-1, 1)], dim=-1)
+
+			# if a beam just produced <EOS>, deactivate it
+			active = active & (token_id.view(-1) != end_tok_idx)
+
+			if not active.any():
+				break
+
+		best_beam = beam_scores.argmax(dim=1)
+		best_flat = torch.arange(B, device=device) * beam_width + best_beam
+		return y_tokens[best_flat]
