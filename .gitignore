@@ -12,3 +12,6 @@ wheels/
 misc
 data
 todo.md
+checkpoints
+results
+.env
