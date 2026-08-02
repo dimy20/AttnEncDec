@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import torch
 from tokenizers import Tokenizer
 from torch.utils.data import DataLoader
+from dotenv import load_dotenv
 
 from data import NMTDataset, CollateFn
 from train import train, build_model, load_checkpoint
@@ -15,7 +16,9 @@ from config import (
 	VOCAB_ES_FILE,
 )
 
-EPOCHS = int(os.environ.get("EPOCHS"))
+load_dotenv(override=True)
+
+EPOCHS = int(os.environ.get("EPOCHS", 1))
 VAL_BATCH_SIZE = 64
 NUM_VALIDATIONS = 5
 CHECKPOINT_DIR = f"checkpoints/{os.environ.get('CHECKPOINT_DIR', 'base')}"
