@@ -26,4 +26,5 @@ torch = { index = "pytorch-cu128"}
 [dependency-groups]
 dev = [
     "boto3-stubs[s3]>=1.43.62",
+    "matplotlib>=3.11.1",
 ]

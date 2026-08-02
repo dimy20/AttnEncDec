@@ -15,16 +15,11 @@ import pandas as pd
 from tokenizers import Tokenizer
 from torch.utils.data import DataLoader
 
-from model import AttnEncoderDecoder
 from data import NMTDataset, CollateFn
-from train import train, save_checkpoint, HistoryPoint
+from train import train, build_model, save_checkpoint, HistoryPoint
+from config import Config, ARCH, VOCAB_EN_FILE, VOCAB_ES_FILE
 
 SEED = 99
-
-SRC_EMB_FILE = "data/embedding_en.pth"
-TARGET_EMB_FILE = "data/embedding_es.pth"
-VOCAB_EN_FILE = "data/vocab_en.json"
-VOCAB_ES_FILE = "data/vocab_es.json"
 
 EPOCH_SIZE = 0.1
 TRAIN_EPOCHS = 1
@@ -35,24 +30,6 @@ MAX_SWEEP_SECONDS = 12 * 3600
 
 CHECKPOINT_ROOT = "checkpoints/hyper_search"
 RESULTS_ROOT = "results"
-
-ARCH = dict(
-	annotation_size=500,
-	decoder_hidden_size=500,
-	decoder_maxout_size=500,
-	attention_alignment_width=500,
-)
-
-
-class Config(TypedDict):
-	annotation_size: int
-	decoder_hidden_size: int
-	decoder_maxout_size: int
-	attention_alignment_width: int
-	lr: float
-	weight_decay: float
-	batch_size: int
-
 
 class Result(TypedDict):
 	config_id: int
@@ -84,19 +61,6 @@ def sample_configs(num_experiments: int, seed: int) -> List[Config]:
 		))
 	return configs
 
-
-def build_model(config: Config, target_vocab_size: int, device: str) -> AttnEncoderDecoder:
-	return AttnEncoderDecoder(
-		src_word_embeddings_file=SRC_EMB_FILE,
-		target_word_embeddings_file=TARGET_EMB_FILE,
-		annotation_size=config["annotation_size"],
-		decoder_hidden_size=config["decoder_hidden_size"],
-		decoder_maxout_size=config["decoder_maxout_size"],
-		attention_alignment_width=config["attention_alignment_width"],
-		target_vocab_size=target_vocab_size,
-		freeze_word_embeddings=True,
-		device=device,
-	)
 
 
 def run_single_config(config: Config,

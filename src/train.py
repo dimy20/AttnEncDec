@@ -1,10 +1,30 @@
 from model import AttnEncoderDecoder
 from torch.utils.data import DataLoader
 import torch
+import os
 from tqdm import tqdm
 import torch.nn.functional as F
 from typing import List, Tuple, Optional, TypedDict
 import itertools
+
+from config import (
+	Config, 
+	SRC_EMB_FILE, 
+	TARGET_EMB_FILE
+)
+
+def build_model(config: Config, target_vocab_size: int, device: str) -> AttnEncoderDecoder:
+	return AttnEncoderDecoder(
+		src_word_embeddings_file=SRC_EMB_FILE,
+		target_word_embeddings_file=TARGET_EMB_FILE,
+		annotation_size=config["annotation_size"],
+		decoder_hidden_size=config["decoder_hidden_size"],
+		decoder_maxout_size=config["decoder_maxout_size"],
+		attention_alignment_width=config["attention_alignment_width"],
+		target_vocab_size=target_vocab_size,
+		freeze_word_embeddings=True,
+		device=device,
+	)
 
 class HistoryPoint(TypedDict):
 	batch_count: int
@@ -18,16 +38,33 @@ def save_checkpoint(
 		epoch: int,
 		lr: float,
 		weight_decay: float,
-		losses: List[float]):
+		losses: List[float],
+		running_nll: float = 0.0,
+		batch_count: int = 0):
 	state_dict = {
 		"model": model.state_dict(),
 		"optimizer": optimizer.state_dict(),
 		"epoch": epoch,
 		"train_losses": losses,
 		"lr": lr,
-		"weight_decay": weight_decay
+		"weight_decay": weight_decay,
+		# so the train-loss running average can keep smoothing across resumes
+		# instead of resetting to zero on every new process.
+		"running_nll": running_nll,
+		"batch_count": batch_count,
 	}
 	torch.save(state_dict, path)
+
+def load_checkpoint(
+		path: str,
+		model: AttnEncoderDecoder,
+		optimizer: torch.optim.Optimizer,
+		device: str) -> Tuple[int, float, int]:
+	checkpoint = torch.load(path, map_location=device, weights_only=True)
+	model.load_state_dict(checkpoint["model"])
+	optimizer.load_state_dict(checkpoint["optimizer"])
+	# .get(...) defaults so checkpoints saved before this field existed still load.
+	return checkpoint["epoch"], checkpoint.get("running_nll", 0.0), checkpoint.get("batch_count", 0)
 
 @torch.no_grad()
 def evaluate(model: AttnEncoderDecoder,
@@ -81,19 +118,30 @@ def train(model:AttnEncoderDecoder,
 		# pairs together, so they can be plotted against each other later.
 		  val_loader: Optional[DataLoader] = None,
 		  num_validations: int = 5,
+		# pass an already-built (optionally resumed) optimizer to reuse its state;
+		# otherwise a fresh AdamW is created.
+		  optimizer: Optional[torch.optim.Optimizer] = None,
+		# if given, save a checkpoint (named by epoch number) after every epoch.
+		  checkpoint_dir: Optional[str] = None,
+		# epoch count already completed before this call, so checkpoint numbering
+		# and the saved "epoch" field stay correct across resumes.
+		  start_epoch: int = 0,
+		# running-average state from a resumed checkpoint, so the loss average
+		# keeps smoothing across the whole run instead of resetting to zero.
+		  running_nll: float = 0.0,
+		  batch_count: int = 0,
 		  ) -> Tuple[List[HistoryPoint], torch.optim.Optimizer]:
 
 	verbose = False
-	running_nll = 0.0
-	batch_count = 0
 	history: List[HistoryPoint] = []
 	report_count = 0
 
-	optimizer = torch.optim.AdamW(
-		params=model.parameters(),
-		lr=lr,
-		weight_decay=weight_decay
-	)
+	if optimizer is None:
+		optimizer = torch.optim.AdamW(
+			params=model.parameters(),
+			lr=lr,
+			weight_decay=weight_decay
+		)
 
 	num_batches = int(epoch_size * len(loader))
 	val_every_reports = None
@@ -150,6 +198,14 @@ def train(model:AttnEncoderDecoder,
 
 			batch_count += 1
 
+		if checkpoint_dir is not None:
+			os.makedirs(checkpoint_dir, exist_ok=True)
+			current_epoch = start_epoch + i + 1
+			checkpoint_path = f"{checkpoint_dir}/{current_epoch:02d}.pth"
+			save_checkpoint(checkpoint_path, model, optimizer,
+							 epoch=current_epoch, lr=lr, weight_decay=weight_decay, losses=[],
+							 running_nll=running_nll, batch_count=batch_count)
+			print(f"epoch {current_epoch} done, checkpoint saved to {checkpoint_path}")
 
 	if val_loader is not None and batch_count > 0:
 		final_avg_nll = running_nll / batch_count
