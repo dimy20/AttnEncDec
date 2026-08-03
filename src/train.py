@@ -38,7 +38,7 @@ def save_checkpoint(
 		epoch: int,
 		lr: float,
 		weight_decay: float,
-		losses: List[float],
+		losses: List[HistoryPoint],
 		running_nll: float = 0.0,
 		batch_count: int = 0):
 	state_dict = {
@@ -203,7 +203,7 @@ def train(model:AttnEncoderDecoder,
 			current_epoch = start_epoch + i + 1
 			checkpoint_path = f"{checkpoint_dir}/{current_epoch:02d}.pth"
 			save_checkpoint(checkpoint_path, model, optimizer,
-							 epoch=current_epoch, lr=lr, weight_decay=weight_decay, losses=[],
+							 epoch=current_epoch, lr=lr, weight_decay=weight_decay, losses=history,
 							 running_nll=running_nll, batch_count=batch_count)
 			print(f"epoch {current_epoch} done, checkpoint saved to {checkpoint_path}")
 
