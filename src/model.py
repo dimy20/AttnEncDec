@@ -191,26 +191,19 @@ class Decoder(nn.Module):
 
 class AttnEncoderDecoder(nn.Module):
 	def __init__(self, 
-			  src_word_embeddings_file: str,
-			  target_word_embeddings_file: str,
+			  src_word_embeddings: nn.Embedding,
+			  target_word_embeddings: nn.Embedding,
 			  annotation_size: int,
 			  decoder_hidden_size: int,
 			  decoder_maxout_size: int,
 			  attention_alignment_width: int,
 			  target_vocab_size: int,
 			  device: str,
-			  freeze_word_embeddings: bool = False,
 			  ):
 		super().__init__()
 
-		src_word_emb_weights = torch.load(src_word_embeddings_file)
-		target_word_emb_weights = torch.load(target_word_embeddings_file)
-
 		self.encoder = Encoder(
-			word_embeddings=nn.Embedding.from_pretrained(
-				embeddings=src_word_emb_weights["weight"],
-				freeze=freeze_word_embeddings,
-			),
+			word_embeddings=src_word_embeddings,
 			annotation_size=annotation_size,
 			device=device
 		)
@@ -220,10 +213,7 @@ class AttnEncoderDecoder(nn.Module):
 		self.target_vocab_size = target_vocab_size
 
 		self.decoder = Decoder(
-			word_embeddings=nn.Embedding.from_pretrained(
-				embeddings=target_word_emb_weights["weight"],
-				freeze=freeze_word_embeddings
-			),
+			word_embeddings=target_word_embeddings,
 			hidden_size=decoder_hidden_size,
 			annotations_size=annotation_size,
 			attention_alignment_width=attention_alignment_width,

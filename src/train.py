@@ -7,25 +7,6 @@ import torch.nn.functional as F
 from typing import List, Tuple, Optional, TypedDict
 import itertools
 
-from config import (
-	Config, 
-	SRC_EMB_FILE, 
-	TARGET_EMB_FILE
-)
-
-def build_model(config: Config, target_vocab_size: int, device: str) -> AttnEncoderDecoder:
-	return AttnEncoderDecoder(
-		src_word_embeddings_file=SRC_EMB_FILE,
-		target_word_embeddings_file=TARGET_EMB_FILE,
-		annotation_size=config["annotation_size"],
-		decoder_hidden_size=config["decoder_hidden_size"],
-		decoder_maxout_size=config["decoder_maxout_size"],
-		attention_alignment_width=config["attention_alignment_width"],
-		target_vocab_size=target_vocab_size,
-		freeze_word_embeddings=True,
-		device=device,
-	)
-
 class HistoryPoint(TypedDict):
 	batch_count: int
 	train_loss: float
@@ -38,33 +19,21 @@ def save_checkpoint(
 		epoch: int,
 		lr: float,
 		weight_decay: float,
-		losses: List[HistoryPoint],
+		history: List[HistoryPoint],
 		running_nll: float = 0.0,
 		batch_count: int = 0):
+
 	state_dict = {
 		"model": model.state_dict(),
 		"optimizer": optimizer.state_dict(),
 		"epoch": epoch,
-		"train_losses": losses,
+		"history": history,
 		"lr": lr,
 		"weight_decay": weight_decay,
-		# so the train-loss running average can keep smoothing across resumes
-		# instead of resetting to zero on every new process.
 		"running_nll": running_nll,
 		"batch_count": batch_count,
 	}
 	torch.save(state_dict, path)
-
-def load_checkpoint(
-		path: str,
-		model: AttnEncoderDecoder,
-		optimizer: torch.optim.Optimizer,
-		device: str) -> Tuple[int, float, int]:
-	checkpoint = torch.load(path, map_location=device, weights_only=True)
-	model.load_state_dict(checkpoint["model"])
-	optimizer.load_state_dict(checkpoint["optimizer"])
-	# .get(...) defaults so checkpoints saved before this field existed still load.
-	return checkpoint["epoch"], checkpoint.get("running_nll", 0.0), checkpoint.get("batch_count", 0)
 
 @torch.no_grad()
 def evaluate(model: AttnEncoderDecoder,
@@ -203,7 +172,7 @@ def train(model:AttnEncoderDecoder,
 			current_epoch = start_epoch + i + 1
 			checkpoint_path = f"{checkpoint_dir}/{current_epoch:02d}.pth"
 			save_checkpoint(checkpoint_path, model, optimizer,
-							 epoch=current_epoch, lr=lr, weight_decay=weight_decay, losses=history,
+							 epoch=current_epoch, lr=lr, weight_decay=weight_decay, history=history,
 							 running_nll=running_nll, batch_count=batch_count)
 			print(f"epoch {current_epoch} done, checkpoint saved to {checkpoint_path}")
 

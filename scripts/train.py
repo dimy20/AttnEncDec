@@ -3,88 +3,79 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import torch
-from tokenizers import Tokenizer
-from torch.utils.data import DataLoader
 from dotenv import load_dotenv
 
-from data import NMTDataset, CollateFn
-from train import train, build_model, load_checkpoint
+from train import train
+
 from config import (
-	Config,
-	ARCH,
-	VOCAB_EN_FILE,
-	VOCAB_ES_FILE,
+	model_from_config,
+	loaders_from_config,
+	get_device
 )
+import yaml
 
-load_dotenv(override=True)
-
-EPOCHS = int(os.environ.get("EPOCHS", 1))
-VAL_BATCH_SIZE = 64
-NUM_VALIDATIONS = 5
-CHECKPOINT_DIR = f"checkpoints/{os.environ.get('CHECKPOINT_DIR', 'base')}"
-RESUME_FROM = os.environ.get("RESUME_FROM")
+load_dotenv()
 
 if __name__ == '__main__':
-	config = Config(
-		**ARCH,
-		batch_size=64,
-		lr=1e-03,
-		weight_decay=1e-05
-	)
+	config_file = os.environ.get("CONFIG_FILE")
 
-	device = "cuda" if torch.cuda.is_available() else "cpu"
+	with open(config_file, encoding="utf-8") as f:
+		config = yaml.safe_load(f)
 
-	en_tok = Tokenizer.from_file(VOCAB_EN_FILE)
-	es_tok = Tokenizer.from_file(VOCAB_ES_FILE)
-	pad_id = es_tok.get_vocab()["<PAD>"]
-	target_vocab_size = es_tok.get_vocab_size()
+	device = get_device()
+	model, en_tok, es_tok, checkpoint_state_dict = model_from_config(config, device)
 
-	train_dataset = NMTDataset(split="train", src_tokenizer=en_tok, target_tokenizer=es_tok)
-	train_loader = DataLoader(
-		dataset=train_dataset,
-		batch_size=config["batch_size"],
-		shuffle=True,
-		collate_fn=CollateFn(pad_id=pad_id),
-	)
+	training_config = config.get("training")
 
-	val_dataset = NMTDataset(split="validation", src_tokenizer=en_tok, target_tokenizer=es_tok)
-	val_loader = DataLoader(
-		dataset=val_dataset,
-		batch_size=VAL_BATCH_SIZE,
-		shuffle=False,
-		collate_fn=CollateFn(pad_id=pad_id),
-	)
+	if training_config:
+		pad_id = es_tok.get_vocab()["<PAD>"]
 
-	model = build_model(config, target_vocab_size, device)
-	optimizer = torch.optim.AdamW(
-		params=model.parameters(),
-		lr=config["lr"],
-		weight_decay=config["weight_decay"],
-	)
+		batch_size = int(training_config.get("batch_size"))
+		lr = float(training_config.get("lr"))
+		weight_decay = float(training_config.get("weight_decay"))
+		epochs = int(training_config.get("epochs"))
 
-	start_epoch = 0
-	running_nll = 0.0
-	batch_count = 0
-	if RESUME_FROM is not None:
-		start_epoch, running_nll, batch_count = load_checkpoint(RESUME_FROM, model, optimizer, device)
-		print(f"resumed from {RESUME_FROM} (epoch {start_epoch})")
+		train_loader, val_loader = loaders_from_config(config, pad_id, en_tok, es_tok)
 
-	history, optimizer = train(
-		model,
-		train_loader,
-		lr=config["lr"],
-		epochs=EPOCHS,
-		device=device,
-		pad_id=pad_id,
-		weight_decay=config["weight_decay"],
-		val_loader=val_loader,
-		num_validations=NUM_VALIDATIONS,
-		optimizer=optimizer,
-		checkpoint_dir=CHECKPOINT_DIR,
-		start_epoch=start_epoch,
-		running_nll=running_nll,
-		batch_count=batch_count,
-	)
+		optimizer = torch.optim.AdamW(
+			params=model.parameters(),
+			lr=lr,
+			weight_decay=weight_decay
+		)
 
-	if history:
-		print(f"final: train_loss={history[-1]['train_loss']:.4f} val_loss={history[-1]['val_loss']:.4f}")
+		start_epoch = 0
+		running_nll = 0.0
+		batch_count = 0
+
+		if checkpoint_state_dict:
+			optimizer.load_state_dict(checkpoint_state_dict.get("optimizer"))
+			start_epoch = checkpoint_state_dict.get("epoch", 0)
+			running_nll = checkpoint_state_dict.get("running_nll", 0.0)
+			batch_count = checkpoint_state_dict.get("batch_count", 0)
+
+		checkpoint_dir_name = os.environ.get("CHECKPOINT_DIR")
+
+		if not checkpoint_dir_name:
+			raise ValueError("CHECKPOINT_DIR is not set")
+
+		checkpoint_dir = f"checkpoints/{checkpoint_dir_name}"
+
+		history, optimizer = train(
+			model,
+			train_loader,
+			lr=lr,
+			epochs=epochs,
+			device=device,
+			pad_id=pad_id,
+			weight_decay=weight_decay,
+			val_loader=val_loader,
+			num_validations=int(training_config.get("validation").get("evals_per_epoch")),
+			optimizer=optimizer,
+			checkpoint_dir=checkpoint_dir,
+			start_epoch=start_epoch,
+			running_nll=running_nll,
+			batch_count=batch_count,
+		)
+
+		if history:
+			print(f"final: train_loss={history[-1]['train_loss']:.4f} val_loss={history[-1]['val_loss']:.4f}")

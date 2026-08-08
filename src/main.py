@@ -1,44 +1,22 @@
 import torch
-import torch.nn.functional as F
-from tokenizers import Tokenizer
 from torch.utils.data import DataLoader
-from model import AttnEncoderDecoder, truncate_until_eos
-from tqdm import tqdm
+from model import truncate_until_eos
 import pandas as pd
 from data import CollateFn, NMTDataset
 from train import train
+from config import model_from_config, get_device
+import yaml
 
 torch.manual_seed(99)
 
-def get_device() -> str:
-	return "cuda" if torch.cuda.is_available() else "cpu"
-
-def model_from_checkpoint(path: str, device: str) -> AttnEncoderDecoder:
-	checkpoint = torch.load(path, weights_only=True)
-	model = AttnEncoderDecoder(
-		src_word_embeddings_file="data/embedding_en.pth",
-		target_word_embeddings_file="data/embedding_es.pth",
-		annotation_size=500,
-		decoder_hidden_size=500,
-		decoder_maxout_size=500,
-		attention_alignment_width=500,
-		target_vocab_size=es_tok.get_vocab_size(),
-		freeze_word_embeddings=True,
-		device=device
-	)
-	model.load_state_dict(checkpoint)
-	return model
-
 if __name__ == "__main__":
-	batch_size = 32
-	device = get_device()
+	with open("misc/config.yaml") as f:
+		config = yaml.safe_load(f)
 
-	en_tok = Tokenizer.from_file(
-		"data/vocab_en.json"
-	)
-	es_tok = Tokenizer.from_file(
-		"data/vocab_es.json"
-	)
+	device = get_device()
+	model, en_tok, es_tok, _ = model_from_config(config, device=device)
+
+	device = get_device()
 
 	train_dataset = NMTDataset(
 		split="validation",
@@ -47,6 +25,7 @@ if __name__ == "__main__":
 	)
 
 	pad_id = es_tok.get_vocab()["<PAD>"]
+	batch_size = config.get("training").get("batch_size")
 
 	loader = DataLoader(
 		dataset=train_dataset,
@@ -55,25 +34,11 @@ if __name__ == "__main__":
 		collate_fn=CollateFn(pad_id=pad_id)
 	)
 
-	model = AttnEncoderDecoder(
-		src_word_embeddings_file="data/embedding_en.pth",
-		target_word_embeddings_file="data/embedding_es.pth",
-		annotation_size=500,
-		decoder_hidden_size=500,
-		decoder_maxout_size=500,
-		attention_alignment_width=500,
-		target_vocab_size=es_tok.get_vocab_size(),
-		freeze_word_embeddings=True,
-		device=device
-	)
-
 	EOS = es_tok.get_vocab()["<EOS>"]
 
 	X, Y, seq_lens = next(iter(loader))
 	X = X.to(device)
 	Y = Y.to(device)
-
-	model = model_from_checkpoint("checkpoints/base/01.pth", device)
 
 	res = model.generate_beam_search(
 		X,
@@ -101,4 +66,4 @@ if __name__ == "__main__":
 		"model": generated_translation
 	})
 
-	df.to_csv("01_beam.csv", index=False)
+	df.to_csv("misc/experiments/run2_04_beam.csv", index=False)
