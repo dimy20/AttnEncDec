@@ -29,8 +29,8 @@ def load_embeddings(embeddings_cfg) -> nn.Embedding:
 def model_from_config(config, device: str) -> Tuple[AttnEncoderDecoder, Tokenizer, Tokenizer, Optional[dict]]:
 	model_config = config.get("model")
 
-	en_tok = Tokenizer.from_file(model_config.get("vocab").get("src"))
-	es_tok = Tokenizer.from_file(model_config.get("vocab").get("target"))
+	en_tok = Tokenizer.from_file(model_config.get("vocab").get("src").get("path"))
+	es_tok = Tokenizer.from_file(model_config.get("vocab").get("target").get("path"))
 
 	model = AttnEncoderDecoder(
 		src_word_embeddings=load_embeddings(model_config.get("embeddings").get("src")),

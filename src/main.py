@@ -6,11 +6,15 @@ from data import CollateFn, NMTDataset
 from train import train
 from config import model_from_config, get_device
 import yaml
+import os
+from dotenv import load_dotenv
+load_dotenv()
 
 torch.manual_seed(99)
+CONFIG_FILE = os.environ.get("CONFIG_FILE")
 
 if __name__ == "__main__":
-	with open("misc/config.yaml") as f:
+	with open(CONFIG_FILE, "r") as f:
 		config = yaml.safe_load(f)
 
 	device = get_device()

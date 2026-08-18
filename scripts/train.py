@@ -1,5 +1,6 @@
 import sys
 import os
+import shutil
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import torch
@@ -60,6 +61,15 @@ if __name__ == '__main__':
 
 		checkpoint_dir = f"checkpoints/{checkpoint_dir_name}"
 
+		os.makedirs(checkpoint_dir, exist_ok=True)
+		shutil.copy(config_file, f"{checkpoint_dir}/config.yaml")
+
+		# read validation config
+		val_config = training_config.get("validation")
+		max_no_improvement_tol = val_config.get("max_no_improvement_tolerance")
+		max_no_improvement_tol = int(max_no_improvement_tol) if max_no_improvement_tol else None
+		num_validations= int(val_config.get("evals_per_epoch"))
+
 		history, optimizer = train(
 			model,
 			train_loader,
@@ -69,7 +79,8 @@ if __name__ == '__main__':
 			pad_id=pad_id,
 			weight_decay=weight_decay,
 			val_loader=val_loader,
-			num_validations=int(training_config.get("validation").get("evals_per_epoch")),
+			num_validations=num_validations,
+			max_no_improvement_tolerance = max_no_improvement_tol,
 			optimizer=optimizer,
 			checkpoint_dir=checkpoint_dir,
 			start_epoch=start_epoch,

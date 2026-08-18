@@ -87,6 +87,7 @@ def train(model:AttnEncoderDecoder,
 		# pairs together, so they can be plotted against each other later.
 		  val_loader: Optional[DataLoader] = None,
 		  num_validations: int = 5,
+		  max_no_improvement_tolerance: Optional[int] = None, # max tolerance or none if no early stopping should be done.
 		# pass an already-built (optionally resumed) optimizer to reuse its state;
 		# otherwise a fresh AdamW is created.
 		  optimizer: Optional[torch.optim.Optimizer] = None,
@@ -119,6 +120,11 @@ def train(model:AttnEncoderDecoder,
 		num_reports = max(1, num_batches // report_interval) #
 		val_every_reports = max(1, num_reports // num_validations)
 
+	# eraly stopping
+	current_best_val_loss = float("inf")
+	no_improvement_count = 0
+	early_stop = False
+
 	for i in range(epochs):
 		epoch_loader = itertools.islice(loader, num_batches) # cap at num_batches, by default num_batches = len(loader)
 		pbar = tqdm(epoch_loader, desc=f"Epoch {i+1}/{epochs}", total=num_batches)
@@ -141,8 +147,6 @@ def train(model:AttnEncoderDecoder,
 
 			running_nll += L.item()
 
-			# gradients
-			L.backward()
 
 			postfix = {"loss": f"{L.item():.2f}"}
 
@@ -156,9 +160,28 @@ def train(model:AttnEncoderDecoder,
 				if val_loader is not None and report_count % val_every_reports == 0:
 					val_loss = evaluate(model, val_loader, pad_id, device)
 					history.append(HistoryPoint(batch_count=batch_count + 1, train_loss=avg_nll, val_loss=val_loss))
+
 					postfix["val_loss"] = f"{val_loss:.2f}"
 
+					if max_no_improvement_tolerance is not None:
+						# improved
+						if val_loss < current_best_val_loss:
+							# save and reset
+							current_best_val_loss = val_loss
+							no_improvement_count = 0 
+						else:
+							# didnt improve, inc count
+							no_improvement_count += 1
+							if no_improvement_count == max_no_improvement_tolerance: # reached max tolerance
+								early_stop = True
+
 			pbar.set_postfix(postfix)
+
+			if early_stop:
+				break
+			
+			# gradients
+			L.backward()
 
 			# as paper: clip gradients L2 norm to be at most 1.0
 			torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -167,6 +190,7 @@ def train(model:AttnEncoderDecoder,
 
 			batch_count += 1
 
+		# checkpoint this epoch
 		if checkpoint_dir is not None:
 			os.makedirs(checkpoint_dir, exist_ok=True)
 			current_epoch = start_epoch + i + 1
@@ -175,6 +199,10 @@ def train(model:AttnEncoderDecoder,
 							 epoch=current_epoch, lr=lr, weight_decay=weight_decay, history=history,
 							 running_nll=running_nll, batch_count=batch_count)
 			print(f"epoch {current_epoch} done, checkpoint saved to {checkpoint_path}")
+
+		if early_stop:
+			print(f"early stopping: no val_loss improvement for {max_no_improvement_tolerance} validations")
+			break
 
 	if val_loader is not None and batch_count > 0:
 		final_avg_nll = running_nll / batch_count
