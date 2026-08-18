@@ -1,0 +1,17 @@
+.git
+.venv
+misc
+data
+checkpoints
+.env*
+*md
+__pycache__
+*.py[oc]
+Dockerfile
+docker-compose.yaml
+
+scripts/clean.py
+scripts/split_df.py
+scripts/upload_to_s3.py
+scripts/hyper_search.py
+scripts/docker_test.py

@@ -1,0 +1,10 @@
+services:
+  train:
+    build: .
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ${CONFIG_FILE:?Set CONFIG_FILE in .env to your local config yaml path}:/workspace/config.yaml:ro
+    environment:
+      CHECKPOINT_DIR: run3
+      CONFIG_FILE: /workspace/config.yaml

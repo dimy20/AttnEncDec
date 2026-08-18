@@ -15,3 +15,5 @@ todo.md
 checkpoints
 results
 .env
+scripts/docker_test.py
+scripts/clean.py
