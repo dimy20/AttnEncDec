@@ -97,7 +97,7 @@ if __name__ == '__main__':
             raise RuntimeError(f"no vocab.{sentence_type} config provided in {CONFIG_FILE}")
 
         path = entry.get("path")
-        size = entry.get("size")
+        size = entry.get("vocab_size")
 
         if not args.force and Path(path).is_file():
             print(f"Skipping build for vocab.{sentence_type} ({lang}), found existing vocab at {path}")
