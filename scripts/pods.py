@@ -24,7 +24,7 @@ BUCKET_NAME = os.environ.get("BUCKET_NAME")
 
 runpod.api_key = RUNPOD_API_KEY
 
-def start_run(config_path: str):
+def start_run(config_path: str, gpu_id: int = 0):
     config_name = Path(config_path).name
     run_name = Path(config_path).stem
 
@@ -62,7 +62,7 @@ def start_run(config_path: str):
         image_name=IMAGE_NAME,
         volume_mount_path=VOLUME_MOUNTH_PATH,
         container_disk_in_gb=20,
-        gpu_type_id=GPUS[0],
+        gpu_type_id=GPUS[gpu_id],
     )
     print(json.dumps(ret, indent=4))
 
@@ -74,19 +74,28 @@ def terminate_pod(pod_id: str):
     if res:
         print(json.dumps(res, indent=4))
 
+def list_gpus():
+    for i, gpu in enumerate(GPUS):
+        print(f"{i}: {gpu}")
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(prog="pods")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="upload a config and start a training pod")
     run_parser.add_argument("config_path")
+    run_parser.add_argument("--gpu-id", type=int, default=0)
 
     terminate_parser = subparsers.add_parser("terminate", help="terminate a pod")
     terminate_parser.add_argument("pod_id", nargs="?", default=os.environ.get("RUNPOD_POD_ID"))
 
+    subparsers.add_parser("list-gpus", help="list available gpu indexes")
+
     args = parser.parse_args()
 
     if args.command == "run":
-        start_run(args.config_path)
+        start_run(args.config_path, args.gpu_id)
     elif args.command == "terminate":
         terminate_pod(args.pod_id)
+    elif args.command == "list-gpus":
+        list_gpus()
